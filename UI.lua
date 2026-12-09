@@ -46,6 +46,13 @@ local MENU_BACKGROUND = { 0.05, 0.05, 0.05, 0.925 }
 local MENU_INSET = 8
 local MENU_ITEM_HEIGHT = 20
 local MENU_TEXT_GAP = 20 -- extra width past the longest label, as in Blizzard's menus
+-- The Whisper item's link (see WhisperLink): one line of text taller than the item,
+-- starting above and left of it, so its line box covers the item. These are
+-- EllesmereUI's sizes, checked in game on rows 24 to 64 tall.
+local LINK_FILLER = string.rep("M", 64) -- more letters than the item needs: the text is cut at its width
+local LINK_TALLER = 8 -- font size over the item's height
+local LINK_ABOVE = 5
+local LINK_LEFT = 4
 -- Nothing is drawn behind a bar, and every part of it is see-through, so the game
 -- world shows through. The fill is a deep tone of the class colour so white text stays
 -- readable. Quest and rested XP are fainter than the fill.
@@ -242,11 +249,15 @@ end
 -- Row actions
 --------------------------------------------------------------------------------
 
---- Whispers the character, Battle.net friends included. An explicit chat frame
---- avoids the temporary-window path that EllesmereUI found taints chat.
-local function OpenWhisper(peer)
-    local sendTell = (ChatFrameUtil and ChatFrameUtil.SendTell) or ChatFrame_SendTell
-    if sendTell then sendTell(peer.name, DEFAULT_CHAT_FRAME) end
+--- The Whisper item is an invisible player link, like a name in chat: clicking it runs
+--- Blizzard's own link handler, and that opens the whisper. Dingus must never open one
+--- from its own code (ChatFrameUtil.SendTell): that left the chat box tainted for the
+--- rest of the session, and Blizzard's whisper windows then failed on the names the
+--- game keeps secret ("attempt to perform string conversion on a secret string value").
+--- EllesmereUI found the same on Forever and whispers through such a link.
+local function WhisperLink(name)
+    if type(name) ~= "string" or name == "" or name:find("[:|]") then return nil end
+    return ("|Hplayer:%s|h%s|h"):format(name, LINK_FILLER)
 end
 
 local function SetExcluded(peer, excluded)
@@ -290,7 +301,44 @@ local function BuildContextMenu()
     contextMenu.title = NewText(contextMenu)
     contextMenu.title:SetPoint("TOPLEFT", contextMenu, "TOPLEFT", MENU_INSET, -MENU_INSET)
     contextMenu.title:SetHeight(MENU_ITEM_HEIGHT)
+
+    -- The layer that holds the Whisper link, laid over that item when the menu opens.
+    -- Its click script stays the template's, which is Blizzard's. Only the hover is
+    -- Dingus's: the template's would ask the tooltip for the link. Over the link the
+    -- game sends only the hyperlink hover, not OnEnter (seen in game).
+    local link = CreateFrame("Frame", nil, contextMenu, "InlineHyperlinkFrameTemplate")
+    link:EnableMouse(true)
+    local function Enter(self) if self.item then self.item:LockHighlight() end end
+    local function Leave(self) if self.item then self.item:UnlockHighlight() end end
+    link:SetScript("OnHyperlinkEnter", Enter)
+    link:SetScript("OnHyperlinkLeave", Leave)
+    link:SetScript("OnEnter", Enter)
+    link:SetScript("OnLeave", Leave)
+    -- A hook runs after Blizzard's handler, so the whisper is open before the menu closes.
+    link:HookScript("OnHyperlinkClick", CloseContextMenu)
+    local size = MENU_ITEM_HEIGHT + LINK_TALLER
+    link.text = link:CreateFontString(nil, "ARTWORK")
+    link.text:SetFont(STANDARD_TEXT_FONT, size, "")
+    link.text:SetJustifyH("LEFT")
+    link.text:SetJustifyV("TOP")
+    link.text:SetWordWrap(false)
+    link.text:SetAlpha(0)
+    link.text:SetPoint("TOPLEFT", link, "TOPLEFT", -LINK_LEFT, LINK_ABOVE)
+    link.text:SetPoint("RIGHT", link, "RIGHT", 2 * size + 12, 0) -- whole letters reach past the edge
+    link:Hide()
+    contextMenu.link = link
     UI.contextMenu = contextMenu
+end
+
+--- Lays the Whisper link over its item.
+local function ShowMenuLink(item, text)
+    local link = contextMenu.link
+    link.item = item
+    link:ClearAllPoints()
+    link:SetAllPoints(item)
+    link:SetFrameLevel(item:GetFrameLevel() + 1)
+    link.text:SetText(text)
+    link:Show()
 end
 
 local function ContextMenuItem(index)
@@ -311,23 +359,29 @@ local function ContextMenuItem(index)
     return item
 end
 
---- Opens at the cursor. Each choice is { label, onClick, disabled }.
+--- Opens at the cursor. Each choice is { label, onClick, disabled }, or has a link
+--- (a hyperlink Blizzard's handler acts on) in place of onClick.
 local function OpenContextMenu(title, choices)
     if not contextMenu then BuildContextMenu() end
     contextMenu.opens = contextMenu.opens + 1
     contextMenu.title:SetText(title)
     contextMenu.title:SetTextColor(COLOR.muted[1], COLOR.muted[2], COLOR.muted[3])
+    contextMenu.link:Hide()
+    contextMenu.link.item = nil
     local width = contextMenu.title:GetStringWidth()
     for index, choice in ipairs(choices) do
         local item = ContextMenuItem(index)
+        item:UnlockHighlight()
         item.label:SetText(choice.label)
-        local color = choice.disabled and COLOR.offline or { 1, 1, 1 }
+        local disabled = choice.disabled or not (choice.onClick or choice.link)
+        local color = disabled and COLOR.offline or { 1, 1, 1 }
         item.label:SetTextColor(color[1], color[2], color[3])
-        item:SetEnabled(not choice.disabled)
-        item:SetScript("OnClick", function()
+        item:SetEnabled(not disabled)
+        item:SetScript("OnClick", choice.onClick and function()
             CloseContextMenu()
             choice.onClick()
-        end)
+        end or nil)
+        if choice.link and not disabled then ShowMenuLink(item, choice.link) end
         item:Show()
         width = math.max(width, item.label:GetStringWidth())
     end
@@ -349,7 +403,7 @@ local function OpenMenu(row)
     local s = ns.settings
     local offline = not entry.online
     OpenContextMenu(peer.name, {
-        { label = "Whisper", disabled = offline, onClick = function() OpenWhisper(peer) end },
+        { label = "Whisper", disabled = offline, link = WhisperLink(peer.name) },
         { label = "Invite", disabled = offline, onClick = function()
             if C_PartyInfo and C_PartyInfo.InviteUnit then C_PartyInfo.InviteUnit(peer.name) end
         end },

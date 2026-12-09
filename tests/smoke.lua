@@ -20,6 +20,13 @@ local function NewWidget(kind)
         SetVertexColor = function(self, r, g, b, a) self.color = { r = r, g = g, b = b, a = a } end,
         ClearAllPoints = function(self) self.points = {} end,
         SetScript = function(self, name, fn) self.scripts[name] = fn end,
+        HookScript = function(self, name, fn)
+            local original = self.scripts[name]
+            self.scripts[name] = function(...)
+                if original then original(...) end
+                fn(...)
+            end
+        end,
         GetScript = function(self, name) return self.scripts[name] end,
         Show = function(self) self.shown = true end,
         Hide = function(self) self.shown = false end,
@@ -77,9 +84,20 @@ local function NewWidget(kind)
     })
 end
 
-CreateFrame = function(kind, name)
+-- Blizzard's player-link handler: a left click whispers the name in the link, a
+-- right click opens Blizzard's own player menu.
+local whispered, blizzardMenuFor
+local function BlizzardLinkClick(_, link, _, button)
+    local name = link:match("^player:([^:]+)")
+    if not name then return end
+    if button == "RightButton" then blizzardMenuFor = name else whispered = name end
+end
+
+CreateFrame = function(kind, name, _, template)
     local frame = NewWidget(kind)
     frame.frameName = name
+    frame.template = template
+    if template == "InlineHyperlinkFrameTemplate" then frame.scripts.OnHyperlinkClick = BlizzardLinkClick end
     table.insert(frames, frame)
     return frame
 end
@@ -222,8 +240,10 @@ LOCALIZED_CLASS_NAMES_MALE = { MAGE = "Mage", PRIEST = "Priest" }
 ERR_CHAT_PLAYER_NOT_FOUND_S = "No player named '%s' is currently playing."
 local chatFilter
 ChatFrame_AddMessageEventFilter = function(_, fn) chatFilter = fn end
-local whispered
-ChatFrame_SendTell = function(name) whispered = name end
+-- Opening a whisper from Dingus's own code taints the chat box: only Blizzard's link may.
+local dingusTold
+ChatFrame_SendTell = function(name) dingusTold = name end
+ChatFrameUtil = { SendTell = ChatFrame_SendTell }
 SlashCmdList = {}
 local panel
 Settings = {
@@ -618,16 +638,26 @@ local function FakeMenu()
         if key == "count" then return (menu and menu.opens or 0) - base end
         if key == "shown" then return menu ~= nil and menu.shown end
         if key == "menu" then return menu end
-        local labels, actions, enabled = {}, {}, {}
+        local labels, actions, enabled, links = {}, {}, {}, {}
         for _, item in ipairs(menu and menu.items or {}) do
             if item.shown then
                 local label = item.label.text
                 labels[#labels + 1] = label
-                actions[label] = function() item.scripts.OnClick(item, "LeftButton") end
+                local link = menu.link
+                if link.shown and link.item == item then
+                    -- A click on the item lands on the link laid over it.
+                    links[label] = link.text.text
+                    actions[label] = function(button)
+                        local text = link.text.text
+                        link.scripts.OnHyperlinkClick(link, text:match("^|H(.-)|h"), text, button or "LeftButton")
+                    end
+                elseif item.scripts.OnClick then
+                    actions[label] = function() item.scripts.OnClick(item, "LeftButton") end
+                end
                 enabled[label] = item.enabled ~= false
             end
         end
-        return ({ labels = labels, actions = actions, enabled = enabled })[key]
+        return ({ labels = labels, actions = actions, enabled = enabled, links = links })[key]
     end })
 end
 
@@ -647,8 +677,27 @@ test("right-click offers whisper and invite, and both use the character name", f
     assert(whispered == nil, "the click alone doesn't whisper")
     local labels = table.concat(opened.labels, ",")
     assert(labels:find("^Whisper,Invite,Pin to top,Hide,"), "labels: " .. labels)
+    assert(opened.links["Whisper"]:find("^|Hplayer:Mira Vale|h"), "a player link: " .. tostring(opened.links["Whisper"]))
+    assert(opened.menu.link.template == "InlineHyperlinkFrameTemplate", "Blizzard's link template")
+    assert(opened.menu.link.text.alpha == 0, "the link is invisible")
+    local hovered
+    local whisperItem = opened.menu.link.item
+    whisperItem.LockHighlight = function() hovered = true end
+    whisperItem.UnlockHighlight = function() hovered = false end
+    opened.menu.link.scripts.OnHyperlinkEnter(opened.menu.link)
+    assert(hovered == true, "hovering the link lights the item")
+    opened.menu.link.scripts.OnHyperlinkLeave(opened.menu.link)
+    assert(hovered == false, "and leaving it clears it")
+    whisperItem.LockHighlight, whisperItem.UnlockHighlight = nil, nil
     opened.actions["Whisper"]()
     assert(whispered == "Mira Vale", "whispered: " .. tostring(whispered))
+    assert(dingusTold == nil, "Dingus never opens a whisper itself")
+    assert(not opened.shown, "the menu closes after the link's click")
+    -- A right click on the link is Blizzard's too: its own player menu, in place of Dingus's.
+    Press(RowNames()["Mira Vale"], "RightButton")
+    opened.actions["Whisper"]("RightButton")
+    assert(blizzardMenuFor == "Mira Vale" and not opened.shown, "Blizzard's player menu")
+    Press(RowNames()["Mira Vale"], "RightButton")
     opened.actions["Invite"]()
     assert(opened.invited == "Mira Vale")
     assert(opened.enabled["Whisper"] == true and opened.enabled["Invite"] == true, "online")
@@ -661,7 +710,16 @@ test("right-click offers whisper and invite, and both use the character name", f
     row.entry.online = false
     Press(row, "RightButton")
     assert(opened.enabled["Whisper"] == false and opened.enabled["Invite"] == false, "offline: greyed out")
+    assert(not opened.menu.link.shown and opened.actions["Whisper"] == nil, "offline: no link to click")
     row.entry.online = true
+
+    -- A name that would break the link's format gets no link, and no fallback.
+    local name = row.entry.peer.name
+    row.entry.peer.name = "Mira:Vale"
+    Press(row, "RightButton")
+    assert(opened.enabled["Whisper"] == false and not opened.menu.link.shown, "unlinkable name")
+    row.entry.peer.name = name
+    assert(dingusTold == nil, "still no whisper from Dingus")
     C_PartyInfo = nil
 end)
 
