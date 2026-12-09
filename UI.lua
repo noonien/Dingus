@@ -24,6 +24,9 @@ local LEVEL_LEFT = 3
 local LEVEL_SAMPLE = "88" -- the level column is as wide as this text, plus the slack
 local LEVEL_SLACK = 2
 local NAME_GAP = 4
+-- A max-level player's bar shows their zone in place of "Max". It takes at most this
+-- share of the bar and is cut with "..." past it, so the name keeps its room.
+local MAX_ZONE_SHARE = 0.5
 local HEADER_HEIGHT = 16
 local MIN_WIDTH = 180
 local MAX_WIDTH = 420
@@ -584,9 +587,13 @@ local function BarText(row, peer)
     row.level:SetText(showLevel and peer.level or "")
 
     local percent = ""
+    local zone = peer.zone ~= "" and peer.zone or nil
+    local showsZone = false
     if mode == "full" or mode == "percent" then
         if IsMaxLevel(peer) then
-            percent = "Max"
+            -- "Max" only when their zone isn't known, such as from an older Dingus.
+            percent = zone or "Max"
+            showsZone = zone ~= nil
         elseif mode == "percent" or compact then
             percent = ("%d%%"):format(peer.xp / peer.xpMax * 100)
         else
@@ -594,7 +601,13 @@ local function BarText(row, peer)
                 peer.xp / peer.xpMax * 100)
         end
     end
+    -- Rows are reused: drop a cap left from a zone before the text is measured.
+    row.percent:SetWidth(0)
     row.percent:SetText(percent)
+    if showsZone then
+        local cap = math.floor(row.barWidth * MAX_ZONE_SHARE)
+        if row.percent:GetStringWidth() > cap then row.percent:SetWidth(cap) end
+    end
 end
 
 --- The line under the bar: where they are, and how fast they're levelling.

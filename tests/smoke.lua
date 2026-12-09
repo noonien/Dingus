@@ -1303,10 +1303,41 @@ test("a max-level player renders full, with no XP lines", function()
     Fire("CHAT_MSG_ADDON", "DingusXP", "1~S~900~60~0~0~0~MAGE~Joss Harrow", "GUILD", "Joss Harrow")
     Advance(1)
     local row = RowNames()["Joss Harrow"]
-    assert(row.percent:GetText() == "Max", tostring(row.percent:GetText()))
+    assert(row.percent:GetText() == "Max", "no zone known: " .. tostring(row.percent:GetText()))
     row.scripts.OnEnter(row)
     assert(not table.concat(tooltip, "\n"):find("XP/hour", 1, true))
     row.scripts.OnLeave(row)
+
+    -- With a zone, the bar shows it in place of "Max".
+    Fire("CHAT_MSG_ADDON", "DingusXP", "1~S~901~60~0~0~0~MAGE~Joss Harrow~Winterspring~0", "GUILD", "Joss Harrow")
+    Advance(1)
+    row = RowNames()["Joss Harrow"]
+    assert(row.percent:GetText() == "Winterspring", "zone: " .. tostring(row.percent:GetText()))
+    assert(row.percent.width == 0, "a short zone keeps its own width")
+    ns.settings.barText = "percent"
+    ns.UI:ApplySettings()
+    row = RowNames()["Joss Harrow"]
+    assert(row.percent:GetText() == "Winterspring", "% only: " .. tostring(row.percent:GetText()))
+    ns.settings.barText = "level"
+    ns.UI:ApplySettings()
+    row = RowNames()["Joss Harrow"]
+    assert(row.percent:GetText() == "", "level only: no zone")
+    ns.settings.barText = nil
+
+    -- On a narrow panel a long zone is cut, so the name keeps its room (the fake
+    -- measures every text 120 wide).
+    ns.settings.width = 180
+    ns.UI:ApplySettings()
+    row = RowNames()["Joss Harrow"]
+    assert(row.percent.width > 0 and row.percent.width < 120, "capped: " .. tostring(row.percent.width))
+    -- The row is reused for a levelling player: the cap goes.
+    Fire("CHAT_MSG_ADDON", "DingusXP", "1~S~902~59~500~1000~0~MAGE~Joss Harrow~Winterspring~0", "GUILD", "Joss Harrow")
+    Advance(1)
+    row = RowNames()["Joss Harrow"]
+    assert(row.percent:GetText():find("50%", 1, true), "levelling: " .. tostring(row.percent:GetText()))
+    assert(row.percent.width == 0, "cap cleared: " .. tostring(row.percent.width))
+    ns.settings.width = nil
+    ns.UI:ApplySettings()
 end)
 
 test("the settings panel opens and its controls work", function()
